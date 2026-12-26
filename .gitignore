@@ -3,4 +3,6 @@ passwd/
 __pycache__/
 *.exe
 .env
+.env.*
+!.env.example
 /venv

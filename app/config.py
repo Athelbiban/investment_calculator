@@ -4,6 +4,13 @@ from pathlib import Path
 from dotenv import load_dotenv
 from platformdirs import user_data_dir
 
+from app.setup_schema import (
+    SETTINGS,
+    SETTINGS_BY_KEY,
+    is_placeholder,
+    normalize_setting_value,
+)
+
 
 # =========================================
 # ROOT PROJECT DIRECTORY
@@ -16,8 +23,10 @@ else:
 # =========================================
 # APP_DATA_DIR (создаётся идемпотентно)
 # =========================================
+# Windows: %LOCALAPPDATA%\InvestmentCalculator
+# Linux: ~/.local/share/InvestmentCalculator
 APP_DATA_DIR: Path = Path(
-    user_data_dir(appname='InvestmentCalculator', appauthor='StasVostrov')
+    user_data_dir(appname='InvestmentCalculator', appauthor=False)
 )
 APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -27,31 +36,18 @@ APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
 ENV_PATH: Path = APP_DATA_DIR / '.env'
 load_dotenv(dotenv_path=ENV_PATH, override=False)
 
-# =========================================
-# МЕТАДАННЫЕ ОБЯЗАТЕЛЬНЫХ ПЕРЕМЕННЫХ
-# =========================================
-_REQUIRED_STR_VARS: dict[str, str] = {
-    'BROKERAGE_ACCOUNT_NUMBER': 'Номер брокерского счёта',
-    'IMAP_SERVER': 'IMAP-сервер (например, imap.mail.ru)',
-    'IMAP_FOLDER': 'IMAP-папка с отчётами (например, INBOX)',
-    'DB_NAME': 'Имя базы данных PostgreSQL',
-    'DB_USER': 'Пользователь базы данных',
-    'DB_PASSWORD': 'Пароль пользователя БД',
-    'DB_HOST': 'Хост базы данных (например, localhost)',
-    'DB_PORT': 'Порт базы данных (например, 5432)',
-    'SPREADSHEET_ID': 'ID Google-таблицы',
-    'WORKSHEET_NAME': 'Имя листа в Google-таблице',
-}
-_REQUIRED_FILE_VARS: dict[str, str] = {
-    'SERVICE_ACCOUNT_FILE': 'Путь к JSON-файлу сервисного аккаунта Google',
-}
-_OPTIONAL_ENV_VARS: tuple[str, ...] = ('MAIL_USERNAME', 'MAIL_PASSWORD')
+GOOGLE_CREDENTIALS_DIR: Path = APP_DATA_DIR / 'credentials'
+GOOGLE_SERVICE_ACCOUNT_FILE: Path = (
+    GOOGLE_CREDENTIALS_DIR / 'google-service-account.json'
+)
 
 
-def _resolve_file(value: str) -> Path:
+def resolve_file_path(value: str) -> Path:
     """Резолвит путь к файлу: относительный — от PROJECT_ROOT, абсолютный — как есть."""
-    p = Path(value).expanduser()
-    return p if p.is_absolute() else PROJECT_ROOT / p
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    return path.resolve()
 
 
 # =========================================
@@ -64,18 +60,16 @@ def get_missing_config() -> dict[str, str]:
     """
     missing: dict[str, str] = {}
 
-    for key, desc in _REQUIRED_STR_VARS.items():
-        if not os.getenv(key):
-            missing[key] = desc
+    for spec in SETTINGS:
+        value = os.getenv(spec.key)
+        if not value or is_placeholder(value):
+            missing[spec.key] = spec.description
+            continue
 
-    for key, desc in _REQUIRED_FILE_VARS.items():
-        value = os.getenv(key)
-        if not value:
-            missing[key] = desc
-        else:
-            path = _resolve_file(value)
-            if not path.exists():
-                missing[key] = f"{desc} (файл не найден: {path})"
+        if spec.kind == 'file' and not resolve_file_path(value).exists():
+            missing[spec.key] = (
+                f"{spec.description} (файл не найден: {resolve_file_path(value)})"
+            )
 
     return missing
 
@@ -106,46 +100,41 @@ def reload_env() -> None:
 
 
 # =========================================
-# ЛЕНИВОЕ ЧТЕНИЕ ОБЯЗАТЕЛЬНЫХ / WIZARD-ПЕРЕМЕННЫХ
+# ЛЕНИВОЕ ЧТЕНИЕ ОБЯЗАТЕЛЬНЫХ ПЕРЕМЕННЫХ
 # =========================================
-def __getattr__(name: str) -> str | None:
-    """
-    Ленивая загрузка переменных, которые могут отсутствовать на момент импорта.
-    Вызывается только если атрибут не найден в словаре модуля.
+def get_setting(key: str) -> str:
+    """Возвращает нормализованное значение обязательной настройки."""
+    spec = SETTINGS_BY_KEY[key]
+    value = os.getenv(key)
 
-    Поведение:
-    - обязательные: бросают EnvironmentError при обращении, если не заданы
-    - optional (MAIL_USERNAME/MAIL_PASSWORD): возвращают None, если не заданы
+    if not value or is_placeholder(value):
+        raise EnvironmentError(
+            f"Переменная '{key}' не задана. "
+            f"Запустите мастер настройки: {Path(sys.argv[0]).name} --setup"
+        )
 
-    Свежесть: каждое обращение читает os.environ заново, поэтому после
-    reload_env() значения подхватываются автоматически.
-    """
-    if name in _REQUIRED_STR_VARS:
-        value = os.getenv(name)
-        if not value:
-            raise EnvironmentError(
-                f"Переменная '{name}' не задана. "
-                f"Запустите мастер настройки: {Path(sys.argv[0]).name} --setup"
-            )
-        return value
-
-    if name in _REQUIRED_FILE_VARS:
-        value = os.getenv(name)
-        if not value:
-            raise EnvironmentError(
-                f"Переменная '{name}' не задана. "
-                f"Запустите мастер настройки: {Path(sys.argv[0]).name} --setup"
-            )
-        path = _resolve_file(value)
+    if spec.kind == 'file':
+        path = resolve_file_path(value)
         if not path.exists():
             raise EnvironmentError(
-                f"Файл '{path}' ({name}) не найден. "
+                f"Файл '{path}' ({key}) не найден. "
                 f"Запустите мастер настройки: {Path(sys.argv[0]).name} --setup"
             )
         return str(path)
 
-    if name in _OPTIONAL_ENV_VARS:
-        return os.getenv(name)
+    return normalize_setting_value(spec, value)
+
+
+def __getattr__(name: str) -> str:
+    """
+    Ленивая загрузка переменных, которые могут отсутствовать на момент импорта.
+
+    Вызывается только если атрибут не найден в словаре модуля. Каждое
+    обращение читает os.environ заново, поэтому значения, загруженные
+    после запуска мастера, подхватываются автоматически.
+    """
+    if name in SETTINGS_BY_KEY:
+        return get_setting(name)
 
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 

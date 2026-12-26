@@ -1,5 +1,8 @@
 import requests
+from requests.adapters import HTTPAdapter
 from typing import Any, TypedDict
+
+from app.moex_trust import build_moex_ssl_context
 
 
 class TradingModes(TypedDict):
@@ -7,11 +10,48 @@ class TradingModes(TypedDict):
     bonds: list[str]
 
 
-BASE_URL = 'https://iss.moex.com/iss/engines/stock/markets'
+MOEX_ORIGIN = 'https://iss.moex.com'
+BASE_URL = f'{MOEX_ORIGIN}/iss/engines/stock/markets'
 TRADING_MODES: TradingModes = {
     'shares': ['TQBR', 'TQTF'],
     'bonds': ['TQCB', 'TQOB', 'TQIR']
 }
+
+
+class MoexHTTPAdapter(HTTPAdapter):
+    """HTTP-адаптер с доверием сертификатам MOEX.
+
+    Сертификат MOEX выпущен Russian Trusted Sub CA. Корневой сертификат
+    этого центра не входит в стандартный набор certifi/Windows, поэтому
+    добавляем его только для запросов к iss.moex.com. Проверка TLS и
+    имени хоста остаются включёнными.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._ssl_context = build_moex_ssl_context()
+        super().__init__(*args, **kwargs)
+
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
+        kwargs['ssl_context'] = self._ssl_context
+        return super().init_poolmanager(*args, **kwargs)
+
+    def build_connection_pool_key_attributes(
+        self,
+        request: requests.PreparedRequest,
+        verify: bool | str | None,
+        cert: tuple[str, str] | str | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        host_params, pool_kwargs = super().build_connection_pool_key_attributes(
+            request,
+            verify,
+            cert,
+        )
+        # В новых версиях requests параметры проверки TLS задаются для
+        # каждого запроса. Наш контекст должен иметь приоритет над
+        # стандартным набором CA, иначе Russian Trusted Root CA потеряется.
+        pool_kwargs['ssl_context'] = self._ssl_context
+        pool_kwargs['cert_reqs'] = 'CERT_REQUIRED'
+        return host_params, pool_kwargs
 
 
 class MoexClient:
@@ -19,6 +59,7 @@ class MoexClient:
 
     def __init__(self):
         self.session = requests.Session()
+        self.session.mount(f'{MOEX_ORIGIN}/', MoexHTTPAdapter())
         self._cache: dict[str, Any] = {}
 
     def _get_data(self, url: str, section: str) -> list[list]:

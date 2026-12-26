@@ -26,10 +26,10 @@ def get_directory(file_dir: DirectoryType = 'reports') -> Path:
         PosixPath('/home/user/.local/share/InvestmentCalculator/reports')
         WindowsPath('C:\\Users\\<User>\\AppData\\Local\\InvestmentCalculator\\reports')
         >>> get_directory('csv')
-        PosixPath('home/user/.local/share/InvestmentCalculator/csv')
+        PosixPath('/home/user/.local/share/InvestmentCalculator/csv')
         WindowsPath('C:\\Users\\<User>\\AppData\\Local\\InvestmentCalculator\\csv')
         >>> get_directory('logs')
-        PosixPath('home/user/.local/share/InvestmentCalculator/logs')
+        PosixPath('/home/user/.local/share/InvestmentCalculator/logs')
         WindowsPath('C:\\Users\\<User>\\AppData\\Local\\InvestmentCalculator\\logs')
     """
 

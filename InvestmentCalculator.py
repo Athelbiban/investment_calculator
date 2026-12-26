@@ -2,8 +2,13 @@ import logging
 import sys
 from functools import partial
 from types import TracebackType
+
+from app.bootstrap import ensure_configured
+
+_ARGS = ensure_configured()
+
+
 from app.animation import AnimationManager
-from app.config import APP_LOG
 from app.logger import AppLogger
 from app.mailer import get_reports
 from app.parser import launch_parser
@@ -18,7 +23,7 @@ class InvestmentCalculator:
 
     def __init__(self):
         self._name = self.__class__.__name__
-        self.__version__ = '0.12.0'
+        self.__version__ = '0.13.0'
         self.__author__ = 'Stas Vostrov'
         self.logger = AppLogger(self._name)
         self.animation: AnimationManager | None = AnimationManager()
@@ -94,16 +99,26 @@ def _global_exception_handler(exc_type: type[BaseException],
         return
 
     logger = logging.getLogger("InvestmentCalculator")
-    logger.critical("[КРИТИЧЕСКАЯ ОШИБКА ПРИЛОЖЕНИЯ]", exc_info=(exc_type, exc_value, exc_traceback))
+    logger.critical("[КРИТИЧЕСКАЯ ОШИБКА ПРИЛОЖЕНИЯ]",
+                    exc_info=(exc_type, exc_value, exc_traceback))
 
-    print("\n" + "="*60)
+    try:
+        from app.config import APP_LOG
+        log_path = APP_LOG
+    except (EnvironmentError, ImportError, AttributeError):
+        log_path = '(не удалось определить путь к логу — подробности в консоли)'
+
+    print("\n" + "=" * 60)
     print("Произошла критическая ошибка приложения")
-    print("="*60)
-    print(f"Подробности записаны в файл: {APP_LOG}")
+    print("=" * 60)
+    print(f"Подробности записаны в файл: {log_path}")
     input("Нажмите Enter для выхода...")
+
 
 sys.excepthook = _global_exception_handler
 
 
 if __name__ == '__main__':
+    if _ARGS.setup or _ARGS.verify:
+        sys.exit(0)
     InvestmentCalculator().run()
