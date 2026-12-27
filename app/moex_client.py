@@ -1,5 +1,6 @@
 import requests
 from requests.adapters import HTTPAdapter
+from dataclasses import dataclass
 from typing import Any, TypedDict
 
 from app.moex_trust import build_moex_ssl_context
@@ -16,6 +17,21 @@ TRADING_MODES: TradingModes = {
     'shares': ['TQBR', 'TQTF'],
     'bonds': ['TQCB', 'TQOB', 'TQIR']
 }
+
+
+@dataclass(frozen=True)
+class BondQuote:
+    """Рыночные данные облигации с MOEX.
+
+    ``last_pct`` — LAST в процентах от номинала (так облигации котируются
+    на MOEX); ``face_value`` — номинал в валюте ``face_unit``;
+    ``accrued_int`` — НКД в рублях на одну бумагу.
+    """
+
+    last_pct: float
+    face_value: float
+    face_unit: str
+    accrued_int: float
 
 
 class MoexHTTPAdapter(HTTPAdapter):
@@ -78,40 +94,63 @@ class MoexClient:
         self._cache[url] = data
         return data
 
-    def get_last_prices(self, tickers: list[str], bond_tickers: list[str]) -> dict[str, float | None]:
-        """Получает последние цены для акций и облигаций"""
+    def get_last_prices(self, tickers: list[str]) -> dict[str, float | None]:
+        """Получает последние цены акций (в валюте торгов)."""
 
         prices: dict[str, float | None] = {}
 
-        for market, boards in TRADING_MODES.items():
-            for board in boards:
-                url = (f"{BASE_URL}/{market}/boards/{board}/securities.json"
-                       f"?iss.meta=off&iss.only=marketdata&marketdata.columns=SECID,LAST")
-                data = self._get_data(url, 'marketdata')
+        for board in TRADING_MODES['shares']:
+            url = (f"{BASE_URL}/shares/boards/{board}/securities.json"
+                   f"?iss.meta=off&iss.only=marketdata&marketdata.columns=SECID,LAST")
+            data = self._get_data(url, 'marketdata')
 
-                for row in data:
-                    ticker, last_price = row[0], row[1]
-                    if ticker in tickers or ticker in bond_tickers:
-                        if ticker in bond_tickers and last_price:
-                            prices[ticker] = round(last_price * 10, 2)
-                        else:
-                            prices[ticker] = last_price
+            for row in data:
+                ticker, last_price = row[0], row[1]
+                if ticker in tickers:
+                    prices[ticker] = last_price
 
         return prices
 
-    def get_coupon_data(self, tickers: list[str]) -> dict[str, float]:
-        """Получает НКД облигаций"""
+    def get_bond_quotes(self, tickers: list[str]) -> dict[str, BondQuote]:
+        """Получает LAST, номинал, валюту номинала и НКД облигаций.
 
-        coupons: dict[str, float] = {}
+        LAST возвращается как есть — в процентах от номинала. Переводить его
+        в рубли нужно с учётом ``FACEVALUE``, ``FACEUNIT`` и курса валюты.
+        """
 
+        wanted = set(tickers)
+        if not wanted:
+            return {}
+
+        last_pct: dict[str, float] = {}
         for board in TRADING_MODES['bonds']:
             url = (f"{BASE_URL}/bonds/boards/{board}/securities.json"
-                   f"?iss.meta=off&iss.only=securities&securities.columns=SECID,ACCRUEDINT")
+                   f"?iss.meta=off&iss.only=marketdata&marketdata.columns=SECID,LAST")
+            data = self._get_data(url, 'marketdata')
+
+            for row in data:
+                ticker, last_price = row[0], row[1]
+                if ticker in wanted and last_price is not None:
+                    last_pct[ticker] = float(last_price)
+
+        quotes: dict[str, BondQuote] = {}
+        for board in TRADING_MODES['bonds']:
+            url = (f"{BASE_URL}/bonds/boards/{board}/securities.json"
+                   f"?iss.meta=off&iss.only=securities"
+                   f"&securities.columns=SECID,FACEVALUE,FACEUNIT,ACCRUEDINT")
             data = self._get_data(url, 'securities')
 
             for row in data:
-                ticker, accrued_int = row[0], row[1]
-                if ticker in tickers:
-                    coupons[ticker] = accrued_int
+                ticker, face_value, face_unit, accrued_int = row[0], row[1], row[2], row[3]
+                if ticker not in last_pct or ticker in quotes:
+                    continue
+                if face_value is None or not face_unit:
+                    continue
+                quotes[ticker] = BondQuote(
+                    last_pct=last_pct[ticker],
+                    face_value=float(face_value),
+                    face_unit=str(face_unit),
+                    accrued_int=float(accrued_int or 0.0),
+                )
 
-        return coupons
+        return quotes

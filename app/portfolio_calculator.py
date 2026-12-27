@@ -1,6 +1,8 @@
 from typing import TypedDict
 from pandas import DataFrame
 
+from app.fx_rates import ExchangeRates
+
 
 class StockData(TypedDict):
     amount: int
@@ -41,6 +43,23 @@ def get_rounding_precision(ticker: str) -> int:
         if ticker in tickers:
             return precision
     return 2
+
+
+def bond_clean_price_rub(
+        last_pct: float,
+        face_value: float,
+        face_unit: str,
+        rates: ExchangeRates,
+) -> float:
+    """Переводит цену облигации из процентов от номинала в рубли.
+
+    ``last_pct`` — LAST с MOEX (проценты от номинала); ``face_value`` —
+    номинал в валюте ``face_unit``; ``rates`` — курсы ЦБ РФ к рублю.
+    Возвращается «чистая» цена (без НКД) в рублях за одну бумагу.
+    """
+
+    return last_pct / 100 * face_value * rates.rate(face_unit)
+
 
 def calculate_stock_metrics(transactions: list[tuple[str, int, float,float, float]]) -> StockData:
     """
