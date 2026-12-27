@@ -71,7 +71,7 @@ def build_portfolio() -> None:
 
     missing_bonds = sorted(set(bond_tickers) - set(bond_quotes))
     if missing_bonds:
-        logger.warning(
+        logger.info(
             'MOEX не вернул данные по облигациям: %s', ', '.join(missing_bonds)
         )
 
@@ -117,28 +117,22 @@ def build_portfolio() -> None:
                 continue
 
             face_currency = normalize_currency(quote.face_unit)
-            fx_rate = rates.rate(quote.face_unit)
             clean_price = bond_clean_price_rub(
                 quote.last_pct, quote.face_value, quote.face_unit, rates
             )
             accrued_int = quote.accrued_int
-            price_pct = quote.last_pct
-            face_value = quote.face_value
 
             if face_currency != 'RUB':
                 logger.info(
                     'Облигация %s: LAST=%s%%, номинал=%s %s, курс=%.4f ₽/%s, '
                     'чистая цена=%.2f ₽, НКД=%.2f ₽',
-                    ticker, price_pct, face_value, face_currency,
-                    fx_rate, face_currency, clean_price, accrued_int,
+                    ticker, quote.last_pct, quote.face_value, face_currency,
+                    rates.rate(quote.face_unit), face_currency,
+                    clean_price, accrued_int,
                 )
         else:
             clean_price = last_prices.get(ticker)
             accrued_int = 0
-            price_pct = None
-            face_value = None
-            face_currency = None
-            fx_rate = None
 
         portfolio_data[ticker] = {
             'Котировки': clean_price,
@@ -146,10 +140,6 @@ def build_portfolio() -> None:
             'Количество': metrics['amount'],
             'Средняя цена': round(metrics['avg_price'], precision),
             'Комиссия': round(metrics['commission'], 2),
-            'Цена, % номинала': price_pct,
-            'Номинал': face_value,
-            'Валюта номинала': face_currency,
-            'Курс': fx_rate,
         }
 
     # 5. Сборка DataFrame
@@ -159,29 +149,25 @@ def build_portfolio() -> None:
     df = df.dropna(subset=['Котировки'])
     df = df[df['Количество'] != 0]
     df['НКД'] = df['НКД'].fillna(0)
-    for column in ('Котировки', 'НКД', 'Цена, % номинала', 'Номинал', 'Курс'):
+    for column in ('Котировки', 'НКД'):
         df[column] = pd.to_numeric(df[column], errors='coerce')
     df['Количество'] = df['Количество'].astype('int64')
 
     quantity = df['Количество']
     df['Текущая цена'] = ((df['Котировки'] + df['НКД']) * quantity).round(2)
 
-    # P/L, руб. и P/L, % считаются по чистым котировкам (без текущего НКД) —
-    # так же, как в приложении брокера. НКД остаётся отдельной колонкой.
-    df['P/L, руб.'] = ((df['Котировки'] - df['Средняя цена']) * quantity).round(2)
-    df['P/L, %'] = ((df['Котировки'] / df['Средняя цена'] - 1) * 100).round(2)
-
-    # Дополнительные метрики с НКД, чтобы не терять прежнюю информацию.
-    df['P/L с НКД, руб.'] = (
+    # P/L считается с учётом текущего НКД. Стоимость входа — средняя цена
+    # (комиссии в ней уже учтены), без НКД, уплаченного при покупке.
+    df['P/L, руб.'] = (
         (df['Котировки'] + df['НКД'] - df['Средняя цена']) * quantity
     ).round(2)
-    df['P/L с НКД, %'] = (
+    df['P/L, %'] = (
         ((df['Котировки'] + df['НКД']) / df['Средняя цена'] - 1) * 100
     ).round(2)
 
     # Котировки облигаций в CSV показываем с копеечной точностью, но P/L
     # уже посчитан по неокруглённой цене.
-    bond_mask = df['Цена, % номинала'].notna()
+    bond_mask = df.index.isin(bond_tickers)
     df.loc[bond_mask, 'Котировки'] = df.loc[bond_mask, 'Котировки'].round(2)
 
     desired_columns = [
@@ -193,12 +179,6 @@ def build_portfolio() -> None:
         'P/L, руб.',        # 6. Результат в рублях
         'P/L, %',           # 7. Результат в процентах
         'Комиссия',         # 8. Затраты на комиссию
-        'P/L с НКД, руб.',
-        'P/L с НКД, %',
-        'Цена, % номинала',
-        'Номинал',
-        'Валюта номинала',
-        'Курс',
     ]
     df = df[desired_columns]
 

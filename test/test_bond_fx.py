@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import logging
 import tempfile
 import unittest
 from datetime import date
@@ -284,24 +285,14 @@ class BuildPortfolioFxTests(unittest.TestCase):
             self.assertAlmostEqual(c8a4['НКД'], 2.814372)
             self.assertAlmostEqual(c8a4['Текущая цена'], 4121.27, places=2)
             self.assertAlmostEqual(c8a4['Средняя цена'], 1118.56, places=2)
-            self.assertAlmostEqual(c8a4['P/L, %'], -8.14, places=2)
-            self.assertAlmostEqual(c8a4['P/L, руб.'], -364.23, places=2)
-            self.assertAlmostEqual(c8a4['P/L с НКД, %'], -7.89, places=2)
-            self.assertAlmostEqual(c8a4['P/L с НКД, руб.'], -352.97, places=2)
-            self.assertEqual(c8a4['Цена, % номинала'], 83.971)
-            self.assertEqual(c8a4['Номинал'], 100.0)
-            self.assertEqual(c8a4['Валюта номинала'], 'CNY')
-            self.assertAlmostEqual(c8a4['Курс'], 12.2364)
+            self.assertAlmostEqual(c8a4['P/L, %'], -7.89, places=2)
+            self.assertAlmostEqual(c8a4['P/L, руб.'], -352.97, places=2)
 
             axw4 = df.loc['RU000A10AXW4']
             self.assertAlmostEqual(axw4['Котировки'], 8264.20, places=2)
             self.assertAlmostEqual(axw4['Средняя цена'], 8545.85, places=2)
-            self.assertAlmostEqual(axw4['P/L, %'], -3.30, places=2)
-            self.assertAlmostEqual(axw4['P/L, руб.'], -281.65, places=2)
-            self.assertAlmostEqual(axw4['P/L с НКД, %'], -2.85, places=2)
-            self.assertEqual(axw4['Цена, % номинала'], 100.901)
-            self.assertEqual(axw4['Валюта номинала'], 'USD')
-            self.assertAlmostEqual(axw4['Курс'], 81.904)
+            self.assertAlmostEqual(axw4['P/L, %'], -2.85, places=2)
+            self.assertAlmostEqual(axw4['P/L, руб.'], -243.16, places=2)
 
             # Регрессия: рублёвая облигация считается как раньше.
             ofz = df.loc['SU26238RMFS4']
@@ -309,21 +300,19 @@ class BuildPortfolioFxTests(unittest.TestCase):
             self.assertAlmostEqual(ofz['НКД'], 5.25)
             self.assertAlmostEqual(ofz['Текущая цена'], 5034.10, places=2)
             self.assertAlmostEqual(ofz['Средняя цена'], 510.86, places=2)
-            self.assertEqual(ofz['Валюта номинала'], 'RUB')
-            self.assertEqual(ofz['Курс'], 1.0)
+            self.assertAlmostEqual(ofz['P/L, %'], -1.46, places=2)
+            self.assertAlmostEqual(ofz['P/L, руб.'], -74.50, places=2)
 
-            # Акции не затронуты: прежние поля и пустые справочные колонки.
+            # Акции не затронуты.
             sber = df.loc['SBER']
             self.assertAlmostEqual(sber['Котировки'], 276.57)
             self.assertAlmostEqual(sber['Средняя цена'], 270.12)
             self.assertAlmostEqual(sber['P/L, %'], 2.39, places=2)
             self.assertAlmostEqual(sber['P/L, руб.'], 64.50, places=2)
-            self.assertTrue(pd.isna(sber['Цена, % номинала']))
-            self.assertTrue(pd.isna(sber['Валюта номинала']))
 
-            # Старые 8 колонок идут первыми и в прежнем порядке.
+            # В portfolio.csv остались только исходные 8 колонок.
             self.assertEqual(
-                list(df.columns[:8]),
+                list(df.columns),
                 [
                     'Количество', 'Средняя цена', 'Котировки', 'НКД',
                     'Текущая цена', 'P/L, руб.', 'P/L, %', 'Комиссия',
@@ -360,6 +349,56 @@ class BuildPortfolioFxTests(unittest.TestCase):
                     portfolio_accountant.build_portfolio()
 
             self.assertFalse(portfolio_path.exists())
+
+    def test_missing_bond_quotes_are_logged_only_as_info(self) -> None:
+        """Погашенные облигации без актуальных котировок не пугают в консоли."""
+
+        class FakeMoexWithoutOfz(FakeMoexClient):
+            def get_bond_quotes(self, tickers: list[str]) -> dict[str, BondQuote]:
+                quotes = super().get_bond_quotes(tickers)
+                quotes.pop('SU26238RMFS4', None)
+                return quotes
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            transactions_path = tmp_path / 'transactions.csv'
+            portfolio_path = tmp_path / 'portfolio.csv'
+            self._write_transactions(transactions_path)
+
+            with (
+                mock.patch.object(
+                    portfolio_accountant, 'CSV_TRANSACTIONS', str(transactions_path)
+                ),
+                mock.patch.object(
+                    portfolio_accountant, 'CSV_PORTFOLIO', str(portfolio_path)
+                ),
+                mock.patch.object(
+                    portfolio_accountant,
+                    'MoexClient',
+                    return_value=FakeMoexWithoutOfz(),
+                ),
+                mock.patch.object(
+                    portfolio_accountant, 'get_cbr_rates', return_value=RATES
+                ),
+                self.assertLogs('InvestmentCalculator', level='INFO') as logs,
+            ):
+                portfolio_accountant.build_portfolio()
+
+        records = [
+            record for record in logs.records
+            if 'MOEX не вернул данные по облигациям' in record.getMessage()
+        ]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].levelno, logging.INFO)
+        self.assertIn('SU26238RMFS4', records[0].getMessage())
+
+        # В консоль (WARNING+) это сообщение не попадает.
+        self.assertFalse(
+            any(
+                record.levelno >= logging.WARNING
+                for record in logs.records
+            )
+        )
 
 
 if __name__ == '__main__':
