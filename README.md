@@ -120,3 +120,20 @@ MOEX использует TLS-сертификат, выпущенный `Russia
 ```bash
 python -m unittest discover -s test -p "test_setup*.py" -v
 ```
+
+## Сборка Windows exe (PyInstaller)
+
+Из корня проекта, используя окружение с установленными зависимостями:
+
+```powershell
+.\.venv\Scripts\pyinstaller.exe --noconfirm --clean --onefile --name "InvestmentCalculator v0.13.1" InvestmentCalculator.py
+```
+
+Готовый однофайловый exe появится в `dist\InvestmentCalculator v0.13.1.exe` — его
+можно копировать куда угодно.
+
+Без `--onefile` PyInstaller собирает вариант `onedir`: рядом с exe должна лежать
+папка `_internal` (по умолчанию `dist\InvestmentCalculator\InvestmentCalculator.exe`
+и `dist\InvestmentCalculator\_internal`). Если перенести из этой папки только exe,
+он не запустится с ошибкой `Failed to load Python DLL ...\_internal\python314.dll`.
+Для одного переносимого файла нужен ключ `--onefile`.
