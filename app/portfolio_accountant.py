@@ -1,8 +1,17 @@
 import logging
 from datetime import date
+from pathlib import Path
 
 import pandas as pd
-from app.config import CSV_PORTFOLIO, CSV_TRANSACTIONS
+from app.config import (
+    CSV_PORTFOLIO,
+    CSV_PORTFOLIO_HISTORY,
+    CSV_SECURITIES_MOVE,
+    CSV_SECURITIES_REFERENCE,
+    CSV_TRANSACTIONS,
+    DETECTED_SPLITS_FILE,
+    MANUAL_SPLITS_FILE,
+)
 from app.fx_rates import ExchangeRates, get_cbr_rates, normalize_currency
 from app.moex_client import MoexClient
 from app.portfolio_calculator import (
@@ -11,9 +20,29 @@ from app.portfolio_calculator import (
     calculate_stock_metrics,
     get_rounding_precision,
 )
+from app.splits import (
+    build_isin_to_ticker,
+    detect_splits,
+    ensure_manual_splits_file,
+    load_manual_splits,
+    merge_split_events,
+    reconcile_holdings,
+    write_detected_splits,
+)
 
 
 logger = logging.getLogger('InvestmentCalculator')
+
+
+def _read_csv_if_exists(path: str | Path) -> pd.DataFrame | None:
+    """Читает необязательный CSV; отсутствие/пустой файл — это None."""
+    file_path = Path(path)
+    if not file_path.exists():
+        return None
+    try:
+        return pd.read_csv(file_path)
+    except pd.errors.EmptyDataError:
+        return None
 
 
 def select_executed_transactions(transactions: pd.DataFrame) -> pd.DataFrame:
@@ -58,22 +87,79 @@ def build_portfolio() -> None:
     transactions_executed = select_executed_transactions(transactions)
     ticker_list = list(transactions_executed['Код'].unique())
 
-    # 2. Применение сплитов и замен
+    # 2. Замены тикеров. Сплиты применяем после того, как найдём события.
     ticker_list = apply_splits_and_replacements(ticker_list, transactions, transactions_executed)
+    transactions_base = transactions_executed.copy()
+    known_tickers = set(ticker_list)
 
-    # 3. Получение данных с MOEX
-    moex = MoexClient()
     bond_tickers = [t for t in ticker_list if t.startswith('SU') or t.startswith('RU')]
     share_tickers = [t for t in ticker_list if t not in bond_tickers]
 
+    reference_df = _read_csv_if_exists(CSV_SECURITIES_REFERENCE)
+    isin_to_ticker = build_isin_to_ticker(reference_df, known_tickers)
+    # Небольшой известный маппинг из парсера остаётся резервом, если
+    # справочник ещё не успели сформировать.
+    from app.parser import _KNOWN_SECURITIES_BY_ISIN
+    for isin, (_, code) in _KNOWN_SECURITIES_BY_ISIN.items():
+        if code in known_tickers:
+            isin_to_ticker.setdefault(isin.upper(), code)
+    if reference_df is None:
+        logger.warning(
+            'Не найден securities_reference.csv — сопоставление ISIN → тикер '
+            'ограничено. Проверьте, что парсер отработал полностью.'
+        )
+
+    manual_path = Path(MANUAL_SPLITS_FILE)
+    ensure_manual_splits_file(manual_path)
+    manual_events, manual_issues = load_manual_splits(
+        manual_path, known_tickers, isin_to_ticker
+    )
+
+    moves_df = _read_csv_if_exists(CSV_SECURITIES_MOVE)
+    if moves_df is None:
+        auto_events, auto_issues = [], []
+        logger.warning(
+            'Не найден securities_move.csv (%s) — автоопределение сплитов '
+            'пропущено; ручные сплиты берутся из %s.',
+            CSV_SECURITIES_MOVE, manual_path,
+        )
+    else:
+        auto_events, auto_issues = detect_splits(
+            moves_df, known_tickers, isin_to_ticker
+        )
+
+    write_detected_splits(auto_events, DETECTED_SPLITS_FILE)
+    merged = merge_split_events(auto_events, manual_events, auto_issues)
+
+    for issue in manual_issues:
+        logger.warning('%s', issue.format(manual_path))
+    for auto_event, manual_event in merged.overrides:
+        logger.warning(
+            'Ручной сплит %s от %s: коэффициент ×%s переопределяет '
+            'автоматический ×%s (securities_move.csv).',
+            manual_event.ticker, manual_event.date.strftime('%d.%m.%Y'),
+            manual_event.ratio, auto_event.ratio,
+        )
+    for issue in merged.unresolved_issues:
+        logger.warning('%s', issue.format(manual_path))
+
+    ticker_list = apply_splits_and_replacements(
+        ticker_list, transactions, transactions_executed, merged.events
+    )
+
+    history_df = _read_csv_if_exists(CSV_PORTFOLIO_HISTORY)
+    if history_df is not None:
+        for hint in reconcile_holdings(
+            history_df, transactions_base, merged.events,
+            isin_to_ticker, bond_tickers,
+        ):
+            logger.warning('%s', hint.format(manual_path))
+
+    # 3. Получение данных с MOEX
+    moex = MoexClient()
+
     last_prices = moex.get_last_prices(share_tickers)
     bond_quotes = moex.get_bond_quotes(bond_tickers)
-
-    missing_bonds = sorted(set(bond_tickers) - set(bond_quotes))
-    if missing_bonds:
-        logger.info(
-            'MOEX не вернул данные по облигациям: %s', ', '.join(missing_bonds)
-        )
 
     # Курсы ЦБ РФ нужны только для облигаций, номинированных не в рублях.
     foreign_currencies = {
@@ -83,11 +169,6 @@ def build_portfolio() -> None:
     }
     if foreign_currencies:
         rates = get_cbr_rates(foreign_currencies)
-        logger.info(
-            'Курсы ЦБ РФ на %s: %s',
-            rates.date.strftime('%d.%m.%Y'),
-            ', '.join(f'{code}={rates.rates[code]:.4f}' for code in sorted(foreign_currencies)),
-        )
     else:
         rates = ExchangeRates(date=date.today(), rates={})
 
@@ -116,20 +197,10 @@ def build_portfolio() -> None:
             if quote is None:
                 continue
 
-            face_currency = normalize_currency(quote.face_unit)
             clean_price = bond_clean_price_rub(
                 quote.last_pct, quote.face_value, quote.face_unit, rates
             )
             accrued_int = quote.accrued_int
-
-            if face_currency != 'RUB':
-                logger.info(
-                    'Облигация %s: LAST=%s%%, номинал=%s %s, курс=%.4f ₽/%s, '
-                    'чистая цена=%.2f ₽, НКД=%.2f ₽',
-                    ticker, quote.last_pct, quote.face_value, face_currency,
-                    rates.rate(quote.face_unit), face_currency,
-                    clean_price, accrued_int,
-                )
         else:
             clean_price = last_prices.get(ticker)
             accrued_int = 0

@@ -23,13 +23,15 @@ class InvestmentCalculator:
 
     def __init__(self):
         self._name = self.__class__.__name__
-        self.__version__ = '0.13.1'
+        self.__version__ = '0.13.2'
         self.__author__ = 'Stas Vostrov'
         self.logger = AppLogger(self._name)
         self.animation: AnimationManager | None = AnimationManager()
         self.cmanager: CommandManager = CommandManager(self._name, self.animation)
         self._register_commands()
-        self.logger.info(f"Приложение {self._name} v{self.__version__} запущено")
+        self.logger.log_session_start(
+            f"Приложение {self._name} v{self.__version__} запущено"
+        )
 
     def _register_commands(self):
         """Регистрирует все команды"""

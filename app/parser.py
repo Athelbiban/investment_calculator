@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 
 _REG_NUMBERS = re.compile(r"(\d+)*\s*(\d+)\s+(\d+(?:\.\d+)?)")
+_REPORT_PERIOD = re.compile(r'за период с (\d{2}\.\d{2}\.\d{4}) по (\d{2}\.\d{2}\.\d{4})')
 
 # Маппинг ISIN в Наименовании на "Наименование" и "Код" для случаев, когда брокер в отчетах не возвращает код бумаги
 # как с Т-технологиями с 06.2026г.
@@ -103,13 +104,54 @@ class ParserConfig:
     stopwords: set[str]
 
 
+def _extract_portfolio_history(html_content: str, file_name: str) -> list[list[str]]:
+    """Извлекает остатки по бумагам на начало и конец периода отчёта.
+
+    В строке результата есть имя исходного файла: по нему можно выбрать один
+    отчёт на дату (месячный вместо дневного), не суммируя перекрывающиеся
+    снимки. Строки старого и нового тикера одной бумаги при этом остаются.
+    """
+    period = _REPORT_PERIOD.search(html_content)
+    if not period:
+        return []
+
+    rows = _extract_table_data(
+        html_content,
+        start_re=re.compile(r'Портфель Ценных Бумаг'),
+        finish_re=re.compile(r'Денежные средства'),
+        stopwords={'Наименование', '1'},
+    )
+
+    result: list[list[str]] = []
+    for row in rows:
+        if len(row) != 18:
+            continue
+        name = row[0].strip()
+        if not name or name in ('Наименование', '1') or name.startswith('Итого'):
+            continue
+        result.append([
+            file_name,
+            period.group(1),
+            period.group(2),
+            name,
+            row[1],
+            row[3],
+            row[8],
+        ])
+    return result
+
+
 def parse_reports(directory: Path | None = None) -> dict[str, Any]:
     """Парсит HTML-отчеты брокера, сохраняет в CSV и возвращает статистику"""
     target_dir = directory or get_directory('reports')
     html_files = sorted(target_dir.glob("*.html"))
 
     if not html_files:
-        return {'transactions': 0, 'cashflow': 0, 'securities': 0, 'message': 'HTML-файлы не найдены'}
+        return {
+            'transactions': 0, 'cashflow': 0, 'securities': 0,
+            'reference': 0, 'portfolio_history': 0,
+            'message': 'HTML-файлы не найдены',
+        }
 
     output_dir = get_directory('csv')
 
@@ -139,7 +181,15 @@ def parse_reports(directory: Path | None = None) -> dict[str, Any]:
             start=re.compile(r'Движение ЦБ, не связанное с исполнением сделок'),
             finish=re.compile(r'Итого по площадке Фондовый рынок'),
             stopwords= {'', 'Дата операции', '1', 'Площадка: Фондовый рынок'}
-        )
+        ),
+        'reference': ParserConfig(
+            file=output_dir / 'securities_reference.csv',
+            headers=['Наименование', 'Код', 'ISIN ценной бумаги', 'Эмитент',
+                     'Вид, Категория, Тип, иная информация', 'Выпуск, Транш, Серия'],
+            start=re.compile(r'Справочник Ценных Бумаг'),
+            finish=re.compile(r'Подпись Руководителя'),
+            stopwords={'Наименование', '1'},
+        ),
     }
 
     result: dict[str, Any] = {}
@@ -156,6 +206,17 @@ def parse_reports(directory: Path | None = None) -> dict[str, Any]:
             all_rows.extend(rows)
 
         result[name] = _write_csv(cfg.file, cfg.headers, all_rows)
+
+    history_rows: list[list[str]] = []
+    for html_file in html_files:
+        content = html_file.read_text(encoding='utf-8')
+        history_rows.extend(_extract_portfolio_history(content, html_file.name))
+    result['portfolio_history'] = _write_csv(
+        output_dir / 'portfolio_history.csv',
+        ['Файл', 'Начало периода', 'Конец периода', 'Наименование',
+         'ISIN ценной бумаги', 'Количество начало', 'Количество конец'],
+        history_rows,
+    )
 
     result['message'] = 'Успешно'
     return result

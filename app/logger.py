@@ -79,6 +79,22 @@ class AppLogger:
     def info(self, message: str, *args, **kwargs) -> None:
         self.logger.info(message, *args, **kwargs)
 
+    def log_session_start(self, message: str) -> None:
+        """Пишет сообщение о запуске, отделяя его пустой строкой в файловом логе."""
+        for handler in self.logger.handlers:
+            if not isinstance(handler, logging.FileHandler):
+                continue
+            handler.acquire()
+            try:
+                if Path(handler.baseFilename).stat().st_size > 0:
+                    handler.stream.write('\n=======================')
+                    handler.stream.flush()
+            except OSError:
+                pass
+            finally:
+                handler.release()
+        self.logger.info(message)
+
     def warning(self, message: str, *args, **kwargs) -> None:
         self.logger.warning(message, *args, **kwargs)
 

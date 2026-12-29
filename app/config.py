@@ -159,6 +159,28 @@ CSV_SECURITIES_MOVE: str = (
     os.getenv('CSV_SECURITIES_MOVE')
     or str(APP_DATA_DIR / 'csv' / 'securities_move.csv')
 )
+CSV_SECURITIES_REFERENCE: str = (
+    os.getenv('CSV_SECURITIES_REFERENCE')
+    or str(APP_DATA_DIR / 'csv' / 'securities_reference.csv')
+)
+CSV_PORTFOLIO_HISTORY: str = (
+    os.getenv('CSV_PORTFOLIO_HISTORY')
+    or str(APP_DATA_DIR / 'csv' / 'portfolio_history.csv')
+)
+
+# Ручные и автоматически найденные сплиты лежат в отдельном подкаталоге csv.
+SPLITS_DIR: str = (
+    os.getenv('SPLITS_DIR')
+    or str(Path(CSV_PORTFOLIO).parent / 'splits')
+)
+MANUAL_SPLITS_FILE: str = (
+    os.getenv('MANUAL_SPLITS_FILE')
+    or str(Path(SPLITS_DIR) / 'manual_splits.csv')
+)
+DETECTED_SPLITS_FILE: str = (
+    os.getenv('DETECTED_SPLITS_FILE')
+    or str(Path(SPLITS_DIR) / 'detected_splits.csv')
+)
 
 APP_LOG: str = os.getenv('APP_LOG') or str(APP_DATA_DIR / 'logs' / 'app.log')
 

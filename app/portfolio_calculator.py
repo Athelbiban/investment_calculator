@@ -1,7 +1,8 @@
 from typing import TypedDict
-from pandas import DataFrame
+from pandas import DataFrame, Timestamp
 
 from app.fx_rates import ExchangeRates
+from app.splits import SplitEvent
 
 
 class StockData(TypedDict):
@@ -16,16 +17,6 @@ ROUND_CONFIG = {
     5: ('HYDR', 'AFKS', 'IRAO', 'SBMM'),
     6: ('GAZP', 'MTSS', 'NVTK', 'ROSN', 'SBER', 'CHMF',
         'SNGS', 'SBGD', 'SBMX', 'AFKS', 'AFLT', 'RTKM')
-}
-
-SPLIT_CONFIG = {
-    'FXGD': ('2022-02-17', 10),
-    'SBMX': ('2021-06-09', 100),
-    'FXUS': ('2022-01-24', 100),
-    'FXRL': ('2021-11-24', 100),
-    'FXRU': ('2022-02-17', 10),
-    'FXDE': ('2021-12-15', 100),
-    'T': ('2026-04-16', 10)
 }
 
 TICKER_REPLACEMENT = {
@@ -107,7 +98,8 @@ def calculate_stock_metrics(transactions: list[tuple[str, int, float,float, floa
 def apply_splits_and_replacements(
         tickers: list[str],
         transactions_df: DataFrame,
-        transaction_executed_df: DataFrame
+        transaction_executed_df: DataFrame,
+        split_events: list[SplitEvent] | tuple[SplitEvent, ...] = (),
 ) -> list[str]:
     """
     Применяет сплиты и замены тикеров, возвращает обновленный экземпляр списка тикеров
@@ -115,6 +107,7 @@ def apply_splits_and_replacements(
     :param tickers: список строк тикеров
     :param transactions_df: DataFrame Pandas со всеми транзакциями
     :param transaction_executed_df: DataFrame Pandas с исполненными транзакциями (статусы 'И' / 'ЗИ')
+    :param split_events: события сплитов, найденные по отчётам брокера и manual-файлу
     :return: возвращает список с замененными тикерами и учтенными сплитами
     """
 
@@ -126,13 +119,11 @@ def apply_splits_and_replacements(
             updated_tickers.append(new_ticker)
             transaction_executed_df.loc[transactions_df['Код'] == old_ticker, 'Код'] = new_ticker
 
-    for ticker in updated_tickers:
-        if ticker in SPLIT_CONFIG:
-            split_date, split_ratio = SPLIT_CONFIG[ticker]
-            mask = (
-                    (transaction_executed_df['Код'] == ticker) &
-                    (transaction_executed_df['Дата заключения'] < split_date)
-            )
-            transaction_executed_df.loc[mask, 'Количество'] *= split_ratio
+    for event in sorted(split_events, key=lambda item: (item.date, item.ticker)):
+        mask = (
+                (transaction_executed_df['Код'] == event.ticker) &
+                (transaction_executed_df['Дата заключения'] < Timestamp(event.date))
+        )
+        transaction_executed_df.loc[mask, 'Количество'] *= event.ratio
 
     return updated_tickers

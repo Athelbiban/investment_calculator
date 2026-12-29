@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import logging
 import tempfile
 import unittest
 from datetime import date
@@ -239,6 +238,56 @@ class BondValuationTests(unittest.TestCase):
 
 
 class BuildPortfolioFxTests(unittest.TestCase):
+    def setUp(self) -> None:
+        """Изолируем новые CSV со сплитами от реального каталога приложения."""
+        self._split_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._split_tmp.cleanup)
+        root = Path(self._split_tmp.name)
+        split_dir = root / 'splits'
+        split_dir.mkdir()
+
+        moves_path = root / 'securities_move.csv'
+        with moves_path.open('w', encoding='utf-8', newline='') as f:
+            csv.writer(f).writerow([
+                'Дата операции', 'Наименование ЦБ', 'Код ЦБ', 'Вид',
+                'Основание операции', 'Количество, шт', 'Дата приобретения',
+                'Цена', 'Комиссия Брокера, руб', 'Комиссия Биржи, руб',
+                'Другие затраты',
+            ])
+        reference_path = root / 'securities_reference.csv'
+        with reference_path.open('w', encoding='utf-8', newline='') as f:
+            csv.writer(f).writerow([
+                'Наименование', 'Код', 'ISIN ценной бумаги', 'Эмитент',
+                'Вид, Категория, Тип, иная информация',
+                'Выпуск, Транш, Серия',
+            ])
+        manual_path = split_dir / 'manual_splits.csv'
+        manual_path.write_text('ticker,date,ratio,comment\n', encoding='utf-8')
+
+        patches = [
+            mock.patch.object(
+                portfolio_accountant, 'CSV_SECURITIES_MOVE', str(moves_path)
+            ),
+            mock.patch.object(
+                portfolio_accountant, 'CSV_SECURITIES_REFERENCE',
+                str(reference_path),
+            ),
+            mock.patch.object(
+                portfolio_accountant, 'CSV_PORTFOLIO_HISTORY',
+                str(root / 'portfolio_history.csv'),
+            ),
+            mock.patch.object(
+                portfolio_accountant, 'MANUAL_SPLITS_FILE', str(manual_path)
+            ),
+            mock.patch.object(
+                portfolio_accountant, 'DETECTED_SPLITS_FILE',
+                str(split_dir / 'detected_splits.csv'),
+            ),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def _write_transactions(self, path: Path) -> None:
         with path.open('w', encoding='utf-8', newline='') as f:
             writer = csv.DictWriter(f, fieldnames=TRANSACTION_COLUMNS)
@@ -350,8 +399,8 @@ class BuildPortfolioFxTests(unittest.TestCase):
 
             self.assertFalse(portfolio_path.exists())
 
-    def test_missing_bond_quotes_are_logged_only_as_info(self) -> None:
-        """Погашенные облигации без актуальных котировок не пугают в консоли."""
+    def test_missing_bond_quotes_are_not_logged(self) -> None:
+        """Погашенные облигации без котировок не засоряют лог."""
 
         class FakeMoexWithoutOfz(FakeMoexClient):
             def get_bond_quotes(self, tickers: list[str]) -> dict[str, BondQuote]:
@@ -380,25 +429,9 @@ class BuildPortfolioFxTests(unittest.TestCase):
                 mock.patch.object(
                     portfolio_accountant, 'get_cbr_rates', return_value=RATES
                 ),
-                self.assertLogs('InvestmentCalculator', level='INFO') as logs,
+                self.assertNoLogs('InvestmentCalculator', level='INFO'),
             ):
                 portfolio_accountant.build_portfolio()
-
-        records = [
-            record for record in logs.records
-            if 'MOEX не вернул данные по облигациям' in record.getMessage()
-        ]
-        self.assertEqual(len(records), 1)
-        self.assertEqual(records[0].levelno, logging.INFO)
-        self.assertIn('SU26238RMFS4', records[0].getMessage())
-
-        # В консоль (WARNING+) это сообщение не попадает.
-        self.assertFalse(
-            any(
-                record.levelno >= logging.WARNING
-                for record in logs.records
-            )
-        )
 
 
 if __name__ == '__main__':
